@@ -88,7 +88,7 @@ After all subsystem groups in a phase finish cleanly:
 5. `gh pr create --draft --base <base> --title "<title>" --body "<body>"` (run with `-C <worktree-path>` or pass `--head <branch>`)
    - Title from the phase name plus ticket key if present
    - Body: link to the plan spec, link the Jira ticket(s), brief change summary
-6. Report the PR URL back to the user immediately so Copilot review can start on this phase while later phases are still executing.
+6. Report the PR URL back to the user immediately.
 
 ## Git command safety (worktrees)
 
@@ -112,7 +112,7 @@ Non-negotiable rules:
 
 ## Step 7: Capture visual evidence
 
-Reviewers judge a UI change faster from a picture than from a diff. For each PR from Step 6, decide whether it needs **evidence**, capture it from that PR's worktree, and hand the files to the user. Evidence is best-effort: a capture failure goes in the Step 8 report and never fails the plan.
+Reviewers judge a UI change faster from a picture than from a diff. For each PR from Step 6, decide whether it needs **evidence**, capture it from that PR's worktree, and hand the files to the user. Evidence is best-effort: a capture failure goes in the Step 9 report and never fails the plan.
 
 **Trigger.** A PR needs evidence when its phase section has an `**Evidence:**` line naming what to show. Without that line, it needs evidence when `git -C <worktree-path> diff --name-only <base>...HEAD` lists either:
 
@@ -130,9 +130,26 @@ A diff made only of server, BFF, service, test, docs, CI, or config files gets n
 
 GitHub has no upload API for PR images or video, so the upload stays with the user.
 
-## Step 8: Completion
+## Step 8: Review and Copilot loop
 
-After every phase commits and pushes successfully and Step 7 has run:
+Run this loop for each PR from Step 6, in phase order, once the PR is an open draft and the repo's full verification gate (the Verification section of the repo CLAUDE.md, starting with `pnpm -w format:check`) is green in its worktree. A red gate is a failure: apply Failure handling.
+
+**Triage standard.** Fix a finding or comment only when it is CONFIRMED or PLAUSIBLE and has a reachable trigger backed by evidence: a real caller that sends the input, a real writer that produces the data (or data observed in a real environment), or a test that reproduces it. Drop theoretical findings. Drop behavior that only matches what the replaced code already did, unless removing that behavior is the point of the PR. Record a one-line reason for every drop.
+
+**Fix routine.** Spawn a `general-purpose` worker with `model: sonnet` and `cwd: <worktree-path>` for the fixes. Re-run the full gate, `pnpm -w format:check` first. Then commit and push with `git -C <worktree-path>` (see "Git command safety") and keep the SHA.
+
+1. **Isolated review.** Run `/review <pr-number>` with no `--comment`. The review is report-only and posts nothing to GitHub. Give it the PR and nothing from your own reasoning or the builders' summaries; it fans out to fresh `code-reviewer` workers on sonnet.
+2. **Triage review findings.** Apply the triage standard to each finding, then the fix routine for the survivors.
+3. **Request Copilot.** `gh api -X POST repos/{owner}/{repo}/pulls/{n}/requested_reviewers -f 'reviewers[]=copilot-pull-request-reviewer[bot]'`. The response's `requested_reviewers` comes back empty even on success. Confirm through the issue timeline: `repos/{owner}/{repo}/issues/{n}/timeline` must show a `review_requested` event whose `requested_reviewer.login` is `Copilot`.
+4. **Wait for Copilot.** Poll in the background every 30 seconds for up to 20 minutes for a review whose `user.login` matches `/copilot/i`, then fetch its inline comments from `pulls/{n}/comments`. With no review after 20 minutes, report that and end the loop for this PR.
+5. **Triage Copilot comments.** Apply the triage standard to each inline comment, then the fix routine for the survivors.
+6. **Reply on each Copilot thread.** `gh api -X POST repos/{owner}/{repo}/pulls/{n}/comments/{comment_id}/replies -f body=...`. Joe has approved these replies; they need no confirmation. Write in the Contributor persona: concise, no em dashes, no `--` in prose, no filler, no signature. Each reply is either "fixed in <sha>" plus one line on what changed, or the reason the code stays, grounded in evidence (name the real caller or the parity).
+7. **Stop.** The PR stays a draft. Marking it ready and choosing human reviewers stay with Joe, and nothing else gets commented on the PR.
+8. **Report.** Per PR: findings fixed with commit SHAs; findings dropped with their one-line reasons; each Copilot comment with what happened to it and the reply URL.
+
+## Step 9: Completion
+
+After every phase commits and pushes successfully and Steps 7 and 8 have run:
 
 1. Flip plan status to `COMPLETED`.
 2. Move the plan file to `plans/done/<same-name>.md`.
@@ -153,6 +170,7 @@ If any step fails:
 - **Auto-rebase stacked branches.** When a parent PR is updated, child PRs need manual rebase. A future `/stack` skill will handle this once we have concrete requirements.
 - **Auto-merge PRs.** Draft PRs are opened; merging stays manual.
 - **Run the test suite if the plan does not specify verify commands.** Verification is the plan's responsibility.
+- **Mark PRs ready or request human reviewers.** Step 8 leaves every PR a draft; both stay with Joe.
 - **Upload screenshots or video.** GitHub accepts PR media only through the web UI. Step 7 saves files under `~/Documents/claude-screenshots/` and the user drags them in.
 
 ## Key Principles
