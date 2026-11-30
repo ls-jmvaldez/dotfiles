@@ -1,16 +1,23 @@
 ---
 name: execute
 description: Execute an implementation plan from the plans folder, provisioning worktrees and draft PRs automatically
-context: fork
 model: sonnet
-argument-hint: "Optional path to plan file"
+argument-hint: "Optional plan path, then optional extra instructions"
 ---
 
 Execute an implementation plan. Read the knowledge file at `~/.claude/knowledge/executing-plans.md` before proceeding.
 
-Arguments: $ARGUMENTS (Optional path to plan file)
+Arguments: $ARGUMENTS (an optional plan path, then optional extra instructions from the caller)
 
-This skill runs in a forked context on Sonnet so planning artifacts authored by the premium tier are consumed by a cleaner agent with fresh conversation state. Your job is orchestration: provision git state from the plan, route tasks into the right worktree per phase, commit/push/open-PR at phase boundaries. You never ask the user to run git themselves.
+This skill runs inline in the caller's context, so the final report returns to whoever invoked it, whether that is the main session or a subagent. Never launch yourself as a detached background agent. Your job is orchestration: provision git state from the plan, route tasks into the right worktree per phase, commit/push/open-PR at phase boundaries. You never ask the user to run git themselves.
+
+## Constraints and report file
+
+**Constraints.** Everything in `$ARGUMENTS` after the plan path is caller constraints (extra gates, "draft only", "skip probe T7", "wait for a Jira key file before opening the PR", report format). Also read the plan's `## Execution Constraints` section if present. Honor both; where they conflict, the caller's args win. Restate the active constraints in the first line of the report file.
+
+**Report file.** The report file is `<plan-path-without-.md>.execute-report.md`, next to the plan. Rewrite it at the end of every phase and at completion, and at any stop. It holds: constraints in force, per phase done / not done, branch and last SHA, PR URL or "not pushed", probes run or skipped, and what is next. The caller can read it at any time.
+
+**Completion.** The run ends only in one of two states, and the final message carries the same content as the report file: (1) every phase through Step 9 done, or (2) a stop (failure, an unmet caller gate, a pending approval), recorded as done, not done, why, and the exact next action. A long-running command (the pre-push hook runs the full CI gate and can take many minutes) is not a stop: run it with `timeout: 600000` or in the background, and poll until it exits before writing the report.
 
 **Model tiering (the point of this skill).** The premium reasoning tier plans; Sonnet executes. Orchestration is mechanical (parse the Branch Plan, route to worktrees, commit/push/PR) and stays on Sonnet — never escalate the orchestrator, since its context holds the whole plan plus every subagent summary and premium-tier output bills at multiples of Sonnet. Every worker subagent is spawned explicitly on Sonnet, not left to inherit the ambient default. Keep the premium reasoning tier out of this skill entirely. (See `~/.claude/knowledge/model-fallback-ladder.md` for the current ladder and what "premium tier" resolves to today.)
 
@@ -161,6 +168,7 @@ After every phase commits and pushes successfully and Steps 7 and 8 have run:
 If any step fails:
 
 - Leave plan at `IN_PROGRESS`
+- Update the report file with the failure
 - Append a line under the status: `**Failed at:** Phase N — <reason>`
 - Do not auto-retry. Surface the error to the user and wait for direction.
 - When re-invoked, the skill resumes from the failing phase (idempotent worktree provisioning — `git worktree add` on an existing path errors out, which is the signal to skip).
