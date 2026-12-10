@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Copies the machine-identity pair for int-iseries-gateway-svc from rdeploy into the matching
+# section of the 1Password item "Internal iSeries Gateway Service API Creds".
+# uat maps to section UAT and rdeploy env uat; sandbox maps to section DEV and rdeploy env sandbox.
+#
+# Values live only in shell variables and pipes: never printed, never on disk, never in argv.
+# The 1Password write goes through a JSON template on stdin because assignment arguments are
+# visible in `ps`. The rdeploy pair must mint a machine token before anything is written, so
+# a bad value can never replace a stale one.
+#
+# Usage:
+#   op-sync-iseries-gateway-creds [--verify] [uat|sandbox]
+#   op-sync-iseries-gateway-creds                    read rdeploy, verify by minting, update 1Password (uat)
+#   op-sync-iseries-gateway-creds --verify           mint with the pair currently in 1Password (uat)
+#   op-sync-iseries-gateway-creds sandbox            same sync for the DEV section
+#   op-sync-iseries-gateway-creds --verify sandbox   verify the DEV section
+set -euo pipefail
+
+readonly VAULT="Employee"
+readonly ITEM_ID="7yxy3qifueiitus4fq6vagxgoi"
+readonly RDEPLOY_PROJECT="int-iseries-gateway-svc"
+readonly RDEPLOY_DIR="${RDEPLOY_DIR:-$HOME/Public/source/rdeploy}"
+readonly RDEPLOY_IDENTITY="$HOME/.rdeploy/identity.op"
+
+usage() {
+	echo "usage: $(basename "$0") [--verify] [uat|sandbox]" >&2
+	exit 2
+}
+
+select_env() {
+	case "$1" in
+	uat)
+		SECTION="UAT"
+		RDEPLOY_ENV="uat"
+		TOKEN_URL="https://identities.api.uat-legalshieldinternal.com/v1/tokens"
+		;;
+	sandbox)
+		SECTION="DEV"
+		RDEPLOY_ENV="sandbox"
+		TOKEN_URL="https://identities.api.dev-legalshieldinternal.com/v1/tokens"
+		;;
+	*) usage ;;
+	esac
+	export SECTION
+}
+
+# printf and the header-on-stdin form keep the credentials out of every process's argv.
+mint_status() {
+	local auth
+	auth=$(printf '%s:%s' "$1" "$2" | base64 | tr -d '\n')
+	printf 'Authorization: sso-keysecret %s\n' "$auth" |
+		curl -sS -o /dev/null -w '%{http_code}' -X POST -H @- \
+			-H 'Content-Type: application/json' --data '{"realm":"machine"}' "$TOKEN_URL" ||
+		true
+}
+
+# Digest of every field except the target section key/secret, so the edit can prove nothing else moved.
+readonly DIGEST_PY='
+import hashlib, json, os, sys
+item = json.load(sys.stdin)
+target = os.environ["SECTION"]
+rows = []
+for f in item.get("fields", []):
+    section = (f.get("section") or {}).get("label")
+    if section == target and f.get("label") in ("key", "secret"):
+        continue
+    rows.append([f.get("id"), section, f.get("label"), f.get("type"), f.get("value")])
+rows.sort(key=lambda r: json.dumps(r))
+sections = sorted((s.get("id") or "", s.get("label") or "") for s in item.get("sections", []))
+payload = json.dumps([rows, sections, item.get("title"), item.get("category")])
+print(hashlib.sha256(payload.encode()).hexdigest())
+'
+
+readonly UPDATE_PY='
+import json, os, sys
+item = json.load(sys.stdin)
+target = os.environ["SECTION"]
+new = {"key": os.environ["NEW_KEY"], "secret": os.environ["NEW_SECRET"]}
+hits = {"key": 0, "secret": 0}
+for f in item.get("fields", []):
+    if f.get("type") == "CONCEALED" and "value" not in f:
+        sys.exit("abort: a concealed field came back without a value; the template would wipe it")
+    section = (f.get("section") or {}).get("label")
+    if section == target and f.get("label") in new:
+        f["value"] = new[f["label"]]
+        hits[f["label"]] += 1
+if hits != {"key": 1, "secret": 1}:
+    sys.exit("abort: expected exactly one key and one secret field in the target section")
+json.dump(item, sys.stdout)
+'
+
+item_json() {
+	op item get "$ITEM_ID" --vault "$VAULT" --format json
+}
+
+other_fields_digest() {
+	item_json | python3 -I -c "$DIGEST_PY"
+}
+
+# Prints only the value after KEY= on the single matching line; fails on zero or many.
+extract_value() {
+	local key="$1" lines
+	lines=$(sed -n "s/^${key}=//p" | tr -d '\r')
+	if [ -z "$lines" ] || [ "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" != "1" ] ||
+		[ "$lines" = "[not found]" ]; then
+		echo "abort: rdeploy did not return exactly one ${key}" >&2
+		return 1
+	fi
+	printf '%s' "$lines"
+}
+
+verify_1password() {
+	refs=$(mktemp)
+	trap 'rm -f "$refs"' EXIT
+	printf 'GATEWAY_KEY=op://%s/%s/%s/key\nGATEWAY_SECRET=op://%s/%s/%s/secret\n' \
+		"$VAULT" "$ITEM_ID" "$SECTION" "$VAULT" "$ITEM_ID" "$SECTION" >"$refs"
+	op run --env-file "$refs" -- "$0" --mint-from-env "$ENV_NAME"
+}
+
+mint_from_env() {
+	: "${GATEWAY_KEY:?missing}" "${GATEWAY_SECRET:?missing}"
+	echo "mint with 1Password ${SECTION} pair: HTTP $(mint_status "$GATEWAY_KEY" "$GATEWAY_SECRET")"
+}
+
+sync() {
+	local new_key new_secret status before after
+	cd "$RDEPLOY_DIR"
+
+	echo "reading IDENTITIES_KEY (variable) from rdeploy ${RDEPLOY_PROJECT}/${RDEPLOY_ENV}"
+	new_key=$(op run --env-file "$RDEPLOY_IDENTITY" -- ./rancher2/list_variables.sh \
+		-p "$RDEPLOY_PROJECT" -e "$RDEPLOY_ENV" -v IDENTITIES_KEY -s | extract_value IDENTITIES_KEY)
+
+	echo "reading IDENTITIES_SECRET (secret) from rdeploy ${RDEPLOY_PROJECT}/${RDEPLOY_ENV}"
+	new_secret=$(op run --env-file "$RDEPLOY_IDENTITY" -- ./rancher2/list_secrets.sh \
+		-p "$RDEPLOY_PROJECT" -e "$RDEPLOY_ENV" --display-values -s | extract_value IDENTITIES_SECRET)
+
+	status=$(mint_status "$new_key" "$new_secret")
+	echo "mint with rdeploy pair: HTTP ${status}"
+	if [ "$status" != "201" ]; then
+		echo "abort: rdeploy pair did not mint a token; 1Password left unchanged" >&2
+		exit 1
+	fi
+
+	before=$(other_fields_digest)
+	echo "updating 1Password fields: ${SECTION}.key, ${SECTION}.secret"
+	item_json |
+		NEW_KEY="$new_key" NEW_SECRET="$new_secret" python3 -I -c "$UPDATE_PY" |
+		op item edit "$ITEM_ID" --vault "$VAULT" >/dev/null
+	unset new_key new_secret
+
+	after=$(other_fields_digest)
+	if [ "$before" = "$after" ]; then
+		echo "other fields and sections: unchanged"
+	else
+		echo "WARNING: other fields or sections changed; restore from 1Password item history" >&2
+		exit 1
+	fi
+}
+
+mode="sync"
+ENV_NAME="uat"
+for arg in "$@"; do
+	case "$arg" in
+	--verify) mode="verify" ;;
+	--mint-from-env) mode="mint" ;;
+	uat | sandbox) ENV_NAME="$arg" ;;
+	*) usage ;;
+	esac
+done
+select_env "$ENV_NAME"
+
+case "$mode" in
+verify) verify_1password ;;
+mint) mint_from_env ;;
+sync) sync ;;
+esac

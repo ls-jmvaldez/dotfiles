@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Usage: iseries-gateway-local [--db-from-rdeploy] <uat|sandbox> <worktree> <port> <logfile>
+# --db-from-rdeploy: use the deployed gateway's database connection (CONNECTIONSTRINGS__DATABASE
+# secret in rdeploy) instead of the 1Password "SystemI" item.
+# Starts the local gateway with identities credentials piped from rdeploy into
+# the process environment only. No secret value is printed or written to disk.
+set -euo pipefail
+
+db_from_rdeploy=false
+if [ "${1:-}" = "--db-from-rdeploy" ]; then
+	db_from_rdeploy=true
+	shift
+fi
+
+if [ "$#" -ne 4 ]; then
+	echo "usage: $0 [--db-from-rdeploy] <uat|sandbox> <worktree> <port> <logfile>" >&2
+	exit 2
+fi
+env_name="$1"
+worktree="$2"
+port="$3"
+logfile="$4"
+
+project="int-iseries-gateway-svc"
+rdeploy_dir="${HOME}/Public/source/rdeploy"
+allowlist=(IDENTITIES_KEY IDENTITIES_SECRET)
+if $db_from_rdeploy; then
+	allowlist+=(CONNECTIONSTRINGS__DATABASE)
+fi
+
+case "$env_name" in
+uat)
+	vault="Private"
+	item="SystemI - UAT"
+	ls_env="uat"
+	;;
+sandbox)
+	vault="Employee"
+	item="SystemI - Dev"
+	ls_env="dev"
+	;;
+*)
+	echo "env must be uat or sandbox" >&2
+	exit 2
+	;;
+esac
+
+is_allowed() {
+	local k
+	for k in "${allowlist[@]}"; do [ "$k" = "$1" ] && return 0; done
+	return 1
+}
+
+set_from_stream() {
+	local line key value
+	while IFS= read -r line; do
+		key="${line%%=*}"
+		value="${line#*=}"
+		if [ "$key" != "$line" ] && is_allowed "$key" && [ -n "$value" ] && [ "$value" != "[not found]" ]; then
+			export "$key=$value"
+			set_keys+=("$key")
+		fi
+	done
+}
+
+set_keys=()
+# Variables and secrets both flow through the same in-memory parser. Non-allowlisted
+# keys (database connection string, New Relic license) are read and discarded.
+set_from_stream < <(cd "$rdeploy_dir" && op run --env-file "${HOME}/.rdeploy/identity.op" -- \
+	./rancher2/list_variables.sh -p "$project" -e "$env_name" -s 2>/dev/null)
+set_from_stream < <(cd "$rdeploy_dir" && op run --env-file "${HOME}/.rdeploy/identity.op" -- \
+	./rancher2/list_secrets.sh -p "$project" -e "$env_name" -d -s 2>/dev/null)
+
+for k in "${allowlist[@]}"; do
+	if [ -z "${!k:-}" ]; then
+		echo "missing allowlisted key: $k" >&2
+		exit 1
+	fi
+done
+
+leak_values=()
+for k in "${allowlist[@]}"; do leak_values+=("${!k}"); done
+db_user=""
+if $db_from_rdeploy; then
+	# Password is checked for leaks on its own; only the user name is ever printed.
+	conn="$CONNECTIONSTRINGS__DATABASE"
+	db_user="$(printf '%s' "$conn" | grep -oiE '(UID|User ?Id|Username)=[^;]*' | head -1 | cut -d= -f2-)"
+	db_pass="$(printf '%s' "$conn" | grep -oiE '(PWD|Password)=[^;]*' | head -1 | cut -d= -f2-)"
+	[ -n "$db_pass" ] && leak_values+=("$db_pass")
+	unset conn db_pass
+fi
+
+mkdir -p "$(dirname "$logfile")"
+: >"$logfile"
+op_env_file="$(mktemp)"
+trap 'rm -f "$op_env_file"' EXIT
+cat >"$op_env_file" <<REFS
+SYSI_HOST="op://${vault}/${item}/Host"
+SYSI_USER="op://${vault}/${item}/2oyu3q2tkjgbhwdd5f434px47y"
+SYSI_PASS="op://${vault}/${item}/password"
+REFS
+
+cd "$worktree"
+export DYLD_LIBRARY_PATH=/opt/homebrew/lib
+export ASPNETCORE_URLS="http://127.0.0.1:${port}"
+export LS_ENV="$ls_env"
+export FGA__SERVICENAME="int-iseries-gateway-svc"
+unset NEW_RELIC_LICENSE_KEY NEW_RELIC_METADATA_KUBERNETES_DEPLOYMENT_NAME
+
+if $db_from_rdeploy; then
+	export ConnectionStrings__Database="$CONNECTIONSTRINGS__DATABASE"
+	unset CONNECTIONSTRINGS__DATABASE
+	nohup bash -c '
+export DYLD_LIBRARY_PATH=/opt/homebrew/lib
+exec dotnet run --no-launch-profile --project Internal.ISeries.Gateway.Service' >"$logfile" 2>&1 &
+else
+	nohup op run --account pplsi.1password.com --env-file "$op_env_file" -- bash -c '
+export DYLD_LIBRARY_PATH=/opt/homebrew/lib
+export ConnectionStrings__Database="DRIVER={IBM i Access ODBC Driver};SYSTEM=$SYSI_HOST;UID=$SYSI_USER;PWD=$SYSI_PASS;COMPRESSION=1"
+exec dotnet run --no-launch-profile --project Internal.ISeries.Gateway.Service' >"$logfile" 2>&1 &
+fi
+pid=$!
+
+echo "pid: $pid"
+echo "keys set: ${set_keys[*]}"
+$db_from_rdeploy && echo "db user: ${db_user:-unknown}"
+
+healthy=false
+for _ in $(seq 1 120); do
+	if curl -fsS -o /dev/null "http://127.0.0.1:${port}/health" 2>/dev/null; then
+		healthy=true
+		break
+	fi
+	kill -0 "$pid" 2>/dev/null || break
+	sleep 2
+done
+echo "health: $($healthy && echo up || echo not-up)"
+
+n=0
+for v in "${leak_values[@]}"; do
+	n=$((n + 1))
+	count="$(grep -cF -f <(printf '%s\n' "$v") "$logfile" || true)"
+	echo "leak count #$n: $count"
+done
