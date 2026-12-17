@@ -46,9 +46,9 @@ hasc() { [ "$1" = -- ] && shift; printf '%s' "$SEG" | grep -qE -- "$1"; }
 
 # Narrow exception: the one committed script that copies rdeploy values into 1Password without
 # printing them. Allowed only as a bare invocation by absolute path (optionally under `bash`): the
-# argument charset has no pipe, redirect, `;`, `&`, `$`, backtick, parenthesis or backslash.
+# argument charset has no pipe, redirect, `;`, `&`, `$`, backtick or backslash (parentheses only appear in item titles).
 TRUSTED_SCRIPT="$HOME/.config/dotfiles/claude/bin/rdeploy-secrets-to-1password.sh"
-TRUSTED_RE="^[[:space:]]*(bash[[:space:]]+)?${TRUSTED_SCRIPT//./\\.}([[:space:]]+[A-Za-z0-9_./:=@\" '-]+)?[[:space:]]*\$"
+TRUSTED_RE="^[[:space:]]*(bash[[:space:]]+)?${TRUSTED_SCRIPT//./\\.}([[:space:]]+[A-Za-z0-9_./:=@()\" '-]+)?[[:space:]]*\$"
 if printf '%s' "$CMD" | grep -qE -- "$TRUSTED_RE"; then
     exit 0
 fi

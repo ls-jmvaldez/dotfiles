@@ -147,6 +147,7 @@ printf '#!/usr/bin/env bash\n./rancher2/list_secrets.sh --project demo --display
 chmod +x "$SCRATCH/leak.sh"
 printf '#!/usr/bin/env bash\necho hi\n' >"$SCRATCH/clean.sh"
 expect_allow "trusted script" "$TRUSTED --project demo --environment sandbox --region us --title 'demo item' --vault Employee KEY_A KEY_B"
+expect_allow "trusted script with parens in title" "$TRUSTED --project demo --environment sandbox --region us --title 'demo (sandbox)' --vault Employee KEY_A"
 expect_allow "trusted script under bash" "bash $TRUSTED --project demo --environment sandbox --region us --title demo --vault Employee KEY_A"
 expect_block "trusted script piped" "$TRUSTED --project demo --environment sandbox --region us --title demo --vault Employee KEY_A | cat"
 expect_block "trusted script redirected" "$TRUSTED --project demo --title demo KEY_A > /tmp/out"
