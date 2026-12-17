@@ -59,15 +59,19 @@ export default async function scene({ page, args, ready, shot, record }) {
 }
 ```
 
-`node ~/.claude/skills/run-membership-details/capture.mjs --repo <wt> --proxy-port <PROXY> --scene <scratch>/scene.mjs --out ~/Documents/claude-screenshots/<TICKET> --prefix <TICKET> --arg member=<identityId>`
+`node ~/.claude/skills/run-membership-details/capture.mjs --repo <wt> --proxy-port <PROXY> --scene <scratch>/scene.mjs --ticket <TICKET> --arg member=<identityId>`
 
 `--repo` decides which code runs and where Playwright resolves from; it defaults to the current directory. Verify the setup without launching anything: `node ~/.claude/skills/run-membership-details/capture.mjs --repo <wt> --check`.
 
 | Scene helper | Behavior |
 | --- | --- |
 | `ready(locator)` | Waits until the locator is visible and no skeleton, spinner, or `aria-busy` remains inside it. Other panels on the page may keep skeletons up; they do not block `ready`. |
-| `shot(name, locator?)` | Element shot, or the viewport when no locator. Saved once per theme as `<prefix>-<NN>-<name>-<theme>.png`. |
-| `record(name, act)` | Records `act` to `<prefix>-<NN>-<name>.mp4` (H.264) in the first theme only. Runs `act` in every theme so later shots see the same state. |
+| `shot(name, locator?)` | Element shot, or the viewport when no locator. Saved once per theme as `<TICKET>-<NN>-<name>-<theme>.png`. |
+| `record(name, act)` | Records `act` to `<TICKET>-<NN>-<name>.mp4` (H.264) in the first theme only. Runs `act` in every theme so later shots see the same state. |
+
+`--ticket` builds the folder `~/Documents/claude-screenshots/<TICKET>/` and every file name; `--out` and `--prefix` are rejected. `<TICKET>` is a Jira key, taken in order from the PR body's `## Tickets` section, then the branch name, then the plan. Use `pr<N>` only when none has a key. `capture.mjs` checks this through `gh` before launching and exits 2 if the PR has a key, or if `gh` fails. Subjects must be lowercase kebab-case. Hooks block any hand-written `claude-screenshots/` path that breaks this.
+
+For stacked PRs, or several PRs on one ticket, add `--pr <N>` (and optionally `--pr-slug <kebab>`): files go to `~/Documents/claude-screenshots/<TICKET>/pr<N>[-<slug>]/` as `<TICKET>-<NN>-pr<N>-<subject>-<theme>.png`, one subfolder per PR. `NN` continues after the highest number already in the ticket tree. Without `--pr`, files stay flat under `<TICKET>/`. One subfolder level only, and only `pr<N>[-slug]`.
 
 Options: `--themes light,dark` (default), repeatable `--arg key=value` (passed to the scene as `args`).
 

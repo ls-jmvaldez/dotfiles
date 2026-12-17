@@ -49,6 +49,10 @@ Launch, authenticate, seed data, and drive per the run skill. **Settled** means 
 
 Save to `~/Documents/claude-screenshots/<TICKET>/` as `<TICKET>-<NN>-<subject>-<theme>.png` and `<TICKET>-<NN>-<subject>.mp4`. `NN` is shot order, which becomes the drag order in the PR; the light and dark versions of one still share `NN`.
 
+`<TICKET>` is a Jira key, taken in order from the PR body's `## Tickets` section, then the branch name, then the plan. Use `pr<N>` only when none of them has a key. Never invent a folder name or use a `pr<N>` prefix when a ticket exists. Hooks block non-conforming paths, and `capture.mjs --ticket <KEY>` builds the names for you.
+
+For stacked PRs, or several PRs on one ticket, keep each PR's evidence in its own subfolder: `<TICKET>/pr<N>[-<slug>]/<TICKET>-<NN>-pr<N>-<subject>-<theme>.png`. The subject must start with the folder's `pr<N>-`, `NN` stays shot order across the whole ticket, and one level of nesting is the limit. Pass `capture.mjs --ticket <KEY> --pr <N> [--pr-slug <slug>]` to build this layout.
+
 A run skill without a video converter: turn Playwright's VP8 `.webm` into H.264 with
 `ffmpeg -y -loglevel error -i in.webm -c:v libx264 -pix_fmt yuv420p -crf 23 -preset slow -movflags +faststart -an out.mp4`
 

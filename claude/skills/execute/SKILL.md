@@ -131,7 +131,7 @@ A diff made only of server, BFF, service, test, docs, CI, or config files gets n
 **Dispatch.** Spawn one worker per PR that needs evidence, one at a time, since each boots its own dev server:
 
 - `subagent_type: general-purpose`, `model: sonnet`, `cwd: <worktree-path>`
-- Prompt: "Read `~/.claude/knowledge/capturing-visual-evidence.md` and follow it." Pass the worktree path, the ticket key (or `pr<N>` when the plan has none), the PR URL, the phase goal, its manual test steps, and its `**Evidence:**` line if present.
+- Prompt: "Read `~/.claude/knowledge/capturing-visual-evidence.md` and follow it." When the plan has several PRs on one ticket, tell the worker to use that PR's `pr<N>[-slug]/` subfolder (`capture.mjs --pr <N>`). Pass the worktree path, the ticket key (or `pr<N>` when the plan has none), the PR URL, the phase goal, its manual test steps, and its `**Evidence:**` line if present.
 
 **Done when** the worker returns a manifest: the evidence folder, each file's absolute path with a one-line caption, and its confirmation that it opened every file and the worktree's `git status` matches its pre-capture snapshot. Then write the `## Screenshots / videos` section of the PR body: one caption per file, in manifest order, each followed by the filename in backticks as the drop target. Fetch the current body with `gh pr view <url> --json body`, replace the section's placeholder if the body has one (otherwise append the section), and write it back with `gh pr edit <url> --body-file <scratch-file>`.
 
@@ -179,7 +179,7 @@ If any step fails:
 - **Auto-merge PRs.** Draft PRs are opened; merging stays manual.
 - **Run the test suite if the plan does not specify verify commands.** Verification is the plan's responsibility.
 - **Mark PRs ready or request human reviewers.** Step 8 leaves every PR a draft; both stay with Joe.
-- **Upload screenshots or video.** GitHub accepts PR media only through the web UI. Step 7 saves files under `~/Documents/claude-screenshots/` and the user drags them in.
+- **Upload screenshots or video.** GitHub accepts PR media only through the web UI. Step 7 saves files under `~/Documents/claude-screenshots/<TICKET>/` and the user drags them in.
 
 ## Key Principles
 
