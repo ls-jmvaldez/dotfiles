@@ -44,6 +44,46 @@ SECRET_WORD='(SECRET|PASSWORD|PASSWD|PWD|TOKEN|KEY|LICENSE|CONNECTIONSTRING|CRED
 has() { [ "$1" = -- ] && shift; printf '%s' "$SEG" | grep -qiE -- "$1"; }
 hasc() { [ "$1" = -- ] && shift; printf '%s' "$SEG" | grep -qE -- "$1"; }
 
+# Narrow exception: the one committed script that copies rdeploy values into 1Password without
+# printing them. Allowed only as a bare invocation by absolute path (optionally under `bash`): the
+# argument charset has no pipe, redirect, `;`, `&`, `$`, backtick, parenthesis or backslash.
+TRUSTED_SCRIPT="$HOME/.config/dotfiles/claude/bin/rdeploy-secrets-to-1password.sh"
+TRUSTED_RE="^[[:space:]]*(bash[[:space:]]+)?${TRUSTED_SCRIPT//./\\.}([[:space:]]+[A-Za-z0-9_./:=@\" '-]+)?[[:space:]]*\$"
+if printf '%s' "$CMD" | grep -qE -- "$TRUSTED_RE"; then
+    exit 0
+fi
+if printf '%s' "$CMD" | grep -qF -- "$TRUSTED_SCRIPT"; then
+    deny "Blocked: ${TRUSTED_SCRIPT##*/} is allowed only as a bare invocation by absolute path, with no pipes, redirects, \`;\`, \`&&\` or command substitution around it."
+fi
+
+# Script files are scanned too, so `bash /tmp/x.sh` cannot carry the flag past the command text.
+# rdeploy's own scripts mention the flag in their usage text, so that repo is exempt.
+RDEPLOY_REPO="$HOME/Public/source/rdeploy/"
+CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+PREV=""
+set -f
+for W in $CMD; do
+    W=${W//[\"\'\`;&|()<>]/}
+    case "$W" in "~/"*) W="$HOME/${W#\~/}" ;; esac
+    CANDIDATE=""
+    VIA_SHELL=0
+    case "$PREV" in
+        bash|sh|zsh|source|.) CANDIDATE=$W; VIA_SHELL=1 ;;
+        *) case "$W" in ./*|../*|/*) CANDIDATE=$W ;; esac ;;
+    esac
+    PREV=$W
+    [ -n "$CANDIDATE" ] || continue
+    case "$CANDIDATE" in /*) ;; *) CANDIDATE="${CWD:-.}/$CANDIDATE" ;; esac
+    [ -f "$CANDIDATE" ] || continue
+    case "$CANDIDATE" in "$RDEPLOY_REPO"*|"$TRUSTED_SCRIPT") continue ;; esac
+    # A bare path is only a script when it is executable; shell interpreters read any file.
+    [ "$VIA_SHELL" = 1 ] || [ -x "$CANDIDATE" ] || continue
+    if grep -qIsE -- '--display-values|--show-runtime-json' "$CANDIDATE" >/dev/null 2>&1; then
+        deny "Blocked: the script \`${CANDIDATE##*/}\` contains an rdeploy flag that prints live secret or config values into the transcript. Run values through ${TRUSTED_SCRIPT##*/} (copies them into 1Password without printing), or ask Joe to run it himself."
+    fi
+done
+set +f
+
 # Whole-command checks (flags can sit anywhere in a pipeline).
 if printf '%s' "$CMD" | grep -qE -- '--display-values|--show-runtime-json'; then
     deny "Blocked: this rdeploy flag prints live secret or config values (passwords included) into the transcript. Use the keys-only form (\`list_secrets.sh --project <p> --environment <env>\`) or \`--check-config-parity | cut -d= -f1\` to compare key names. If the value is truly needed, ask Joe to run it himself."

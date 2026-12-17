@@ -140,6 +140,22 @@ expect_block "grep pattern over token file" 'grep -i token ~/.secrets/token'
 expect_block "grep -e pattern over token file" 'grep -e foo /tmp/token.txt'
 expect_block "env inside command substitution in quotes" 'echo "$(env)"'
 
+# Trusted rdeploy-to-1Password script and script-file scanning
+TRUSTED="$HOME/.config/dotfiles/claude/bin/rdeploy-secrets-to-1password.sh"
+SCRATCH=$(mktemp -d)
+printf '#!/usr/bin/env bash\n./rancher2/list_secrets.sh --project demo --display-values\n' >"$SCRATCH/leak.sh"
+chmod +x "$SCRATCH/leak.sh"
+printf '#!/usr/bin/env bash\necho hi\n' >"$SCRATCH/clean.sh"
+expect_allow "trusted script" "$TRUSTED --project demo --environment sandbox --region us --title 'demo item' --vault Employee KEY_A KEY_B"
+expect_allow "trusted script under bash" "bash $TRUSTED --project demo --environment sandbox --region us --title demo --vault Employee KEY_A"
+expect_block "trusted script piped" "$TRUSTED --project demo --environment sandbox --region us --title demo --vault Employee KEY_A | cat"
+expect_block "trusted script redirected" "$TRUSTED --project demo --title demo KEY_A > /tmp/out"
+expect_block "trusted script chained" "$TRUSTED --project demo --title demo KEY_A; echo done"
+expect_block "bash on file holding the flag" "bash $SCRATCH/leak.sh"
+expect_block "executable file holding the flag" "$SCRATCH/leak.sh"
+expect_allow "bash on clean file" "bash $SCRATCH/clean.sh"
+rm -rf "$SCRATCH"
+
 # Non-Bash tool is ignored
 out=$(jq -n '{tool_name:"Read",tool_input:{file_path:"x"}}' | bash "$HOOK" 2>/dev/null)
 if [ -z "$out" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: non-Bash tool"; fi
