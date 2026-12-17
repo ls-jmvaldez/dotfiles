@@ -93,17 +93,17 @@ ITEM_JSON=$(jq -n '
       ($ENV.FIELD_LABELS | split("\n") | to_entries | map({
         id: .value, label: .value, type: "CONCEALED", value: $ENV["VAL_\(.key)"]
       }))
-      + [{id: "notesPlain", label: "notes", type: "STRING", value: $ENV.NOTE_TEXT}]
+      + [{id: "notesPlain", label: "notesPlain", type: "STRING", purpose: "NOTES", value: $ENV.NOTE_TEXT}]
     )
   }') || fail "build item" "jq failed"
 for ((n = 0; n < i; n++)); do unset "VAL_$n"; done
 
 if op item get "$TITLE" --vault "$VAULT" --account "$ACCOUNT" >/dev/null 2>&1; then
-    printf '%s' "$ITEM_JSON" | op item edit "$TITLE" --vault "$VAULT" --account "$ACCOUNT" --template /dev/stdin >/dev/null 2>&1 \
+    printf '%s' "$ITEM_JSON" | op item edit "$TITLE" --vault "$VAULT" --account "$ACCOUNT" >/dev/null 2>&1 \
         || fail "op item edit" "1Password rejected the update"
     RESULT=updated
 else
-    printf '%s' "$ITEM_JSON" | op item create --account "$ACCOUNT" --vault "$VAULT" --template /dev/stdin >/dev/null 2>&1 \
+    printf '%s' "$ITEM_JSON" | op item create --account "$ACCOUNT" --vault "$VAULT" >/dev/null 2>&1 \
         || fail "op item create" "1Password rejected the create"
     RESULT=created
 fi
